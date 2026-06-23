@@ -1,0 +1,4 @@
+$(SML_LIB)/basis/basis.mlb
+../sml-parsec/parsec.mlb
+queryparse.sig
+queryparse.sml
