@@ -1,92 +1,220 @@
 structure QueryParse :> QUERYPARSE =
 struct
-  datatype ast = Term of string | And of ast * ast | Or of ast * ast | Not of ast
+  datatype ast =
+      Term   of string
+    | Phrase of string
+    | Field  of string * ast
+    | And    of ast * ast
+    | Or     of ast * ast
+    | Not    of ast
 
-  datatype token = TTERM of string | TAND | TOR | TNOT | TLPAREN | TRPAREN | TEOF
+  datatype token =
+      TTERM of string
+    | TPHRASE of string
+    | TAND | TOR | TNOT
+    | TCOLON
+    | TLPAREN | TRPAREN
+    | TEOF
+
+  datatype 'a result = Ok of 'a | Err of string
+
+  exception ParseError of string
+
+  (* ---- lexer ---- *)
+
+  fun isWordChar c =
+    Char.isAlphaNum c orelse c = #"_" orelse c = #"*" orelse c = #"-" orelse c = #"."
 
   fun tokenize s =
     let
       val chars = String.explode s
 
-      fun skipWs [] = []
-        | skipWs (c :: cs) = if Char.isSpace c then skipWs cs else c :: cs
-
-      (* Collect word chars: alphanumeric, underscore, colon, star, dash *)
       fun readWord ([], acc) = (String.implode (List.rev acc), [])
         | readWord (c :: cs, acc) =
-            if Char.isAlphaNum c orelse c = #"_" orelse c = #":" orelse c = #"*" orelse c = #"-"
-            then readWord (cs, c :: acc)
+            if isWordChar c then readWord (cs, c :: acc)
             else (String.implode (List.rev acc), c :: cs)
 
-      (* Collect up to closing quote *)
       fun readPhrase ([], acc) = (String.implode (List.rev acc), [])
         | readPhrase (#"\"" :: cs, acc) = (String.implode (List.rev acc), cs)
         | readPhrase (c :: cs, acc) = readPhrase (cs, c :: acc)
+
+      (* map a bare word to a keyword token or a term token *)
+      fun classify w =
+        case String.map Char.toLower w of
+            "and" => TAND
+          | "or"  => TOR
+          | "not" => TNOT
+          | _     => TTERM w
 
       fun toks [] = [TEOF]
         | toks (c :: cs) =
             if Char.isSpace c then toks cs
             else case c of
-              #"+" => TAND :: toks (skipWs cs)
-            | #"|" => TOR  :: toks (skipWs cs)
-            | #"~" => TNOT :: toks cs
-            | #"(" => TLPAREN :: toks cs
-            | #")" => TRPAREN :: toks cs
-            | #"\"" =>
-                let val (w, rest) = readPhrase (cs, [])
-                in TTERM w :: toks (skipWs rest) end
-            | _ =>
-                let val (w, rest) = readWord (c :: cs, [])
-                in TTERM w :: toks (skipWs rest) end
+                #"+" => TAND :: toks cs
+              | #"|" => TOR  :: toks cs
+              | #"~" => TNOT :: toks cs
+              | #"(" => TLPAREN :: toks cs
+              | #")" => TRPAREN :: toks cs
+              | #":" => TCOLON :: toks cs
+              | #"\"" =>
+                  let val (w, rest) = readPhrase (cs, [])
+                  in TPHRASE w :: toks rest end
+              | _ =>
+                  let val (w, rest) = readWord (c :: cs, [])
+                  in classify w :: toks rest end
     in
       toks chars
     end
 
-  (* Recursive-descent parser
-       expr   ::= andExpr ('|' andExpr)*
-       andExpr ::= atom    ('+' atom)*
-       atom   ::= '~' atom | '(' expr ')' | TTERM
+  (* ---- parser ----
+       expr    ::= orExpr
+       orExpr  ::= andExpr (OR andExpr)*
+       andExpr ::= unary (AND? unary)*        (* AND optional => implicit AND *)
+       unary   ::= NOT unary | atom
+       atom    ::= '(' expr ')' | field | TPHRASE | TTERM
+       field   ::= TTERM ':' atom
   *)
+
+  fun isAtomStart toks =
+    case toks of
+        TTERM _ :: _ => true
+      | TPHRASE _ :: _ => true
+      | TLPAREN :: _ => true
+      | _ => false
 
   fun parseExpr toks = parseOr toks
 
   and parseOr toks =
         let val (left, rest) = parseAnd toks
-        in  parseOrRest (left, rest)
-        end
+        in parseOrRest (left, rest) end
 
   and parseOrRest (left, TOR :: rest) =
         let val (right, rest') = parseAnd rest
-        in  parseOrRest (Or (left, right), rest')
-        end
+        in parseOrRest (Or (left, right), rest') end
     | parseOrRest (left, rest) = (left, rest)
 
   and parseAnd toks =
-        let val (left, rest) = parseAtom toks
-        in  parseAndRest (left, rest)
-        end
+        let val (left, rest) = parseUnary toks
+        in parseAndRest (left, rest) end
 
+  (* explicit AND, or implicit AND when the next token starts an atom *)
   and parseAndRest (left, TAND :: rest) =
-        let val (right, rest') = parseAtom rest
-        in  parseAndRest (And (left, right), rest')
-        end
-    | parseAndRest (left, rest) = (left, rest)
+        let val (right, rest') = parseUnary rest
+        in parseAndRest (And (left, right), rest') end
+    | parseAndRest (left, rest) =
+        if isAtomStart rest then
+          let val (right, rest') = parseUnary rest
+          in parseAndRest (And (left, right), rest') end
+        else (left, rest)
 
-  and parseAtom (TNOT :: rest) =
+  and parseUnary (TNOT :: rest) =
+        let val (a, rest') = parseUnary rest
+        in (Not a, rest') end
+    | parseUnary toks = parseAtom toks
+
+  and parseAtom (TLPAREN :: rest) =
+        let
+          val (a, rest') = parseExpr rest
+        in
+          case rest' of
+              TRPAREN :: r => (a, r)
+            | _ => raise ParseError "expected ')'"
+        end
+    | parseAtom (TTERM w :: TCOLON :: rest) =
         let val (a, rest') = parseAtom rest
-        in  (Not a, rest')
-        end
-    | parseAtom (TLPAREN :: rest) =
-        let val (a, rest') = parseExpr rest
-            val rest'' = case rest' of TRPAREN :: r => r | r => r
-        in  (a, rest'')
-        end
+        in (Field (w, a), rest') end
     | parseAtom (TTERM w :: rest) = (Term w, rest)
-    | parseAtom rest = (Term "", rest)
+    | parseAtom (TPHRASE w :: rest) = (Phrase w, rest)
+    | parseAtom (TAND :: _) = raise ParseError "unexpected AND"
+    | parseAtom (TOR :: _) = raise ParseError "unexpected OR"
+    | parseAtom (TNOT :: _) = raise ParseError "unexpected NOT"
+    | parseAtom (TCOLON :: _) = raise ParseError "unexpected ':'"
+    | parseAtom (TRPAREN :: _) = raise ParseError "unexpected ')'"
+    | parseAtom (TEOF :: _) = raise ParseError "unexpected end of input"
+    | parseAtom [] = raise ParseError "unexpected end of input"
 
   fun parse s =
-    let val tokens = tokenize s
-        val (ast, _) = parseExpr tokens
-    in  ast
+    let
+      val tokens = tokenize s
+      val (ast, rest) = parseExpr tokens
+    in
+      case rest of
+          [TEOF] => ast
+        | TEOF :: _ => ast
+        | _ => raise ParseError "trailing tokens"
+    end
+
+  fun parseOpt s = SOME (parse s) handle ParseError _ => NONE
+
+  fun parseResult s = Ok (parse s) handle ParseError m => Err m
+
+  (* ---- toString ---- *)
+  (* Precedence: OR (loosest) < AND < unary/atom.  We parenthesize a child only
+     when its precedence is looser than the context requires. *)
+
+  fun toString ast =
+    let
+      (* prec: Or=1, And=2, atom/Not=3 *)
+      fun prec (Or _) = 1
+        | prec (And _) = 2
+        | prec _ = 3
+      fun atom (Term w) = w
+        | atom (Phrase w) = "\"" ^ w ^ "\""
+        | atom (Field (f, a)) = f ^ ":" ^ paren 3 a
+        | atom (Not a) = "NOT " ^ paren 3 a
+        | atom other = paren 3 other
+      and paren ctx a =
+            let val s = go a
+            in if prec a < ctx then "(" ^ s ^ ")" else s end
+      and go (Or (a, b)) = paren 1 a ^ " OR " ^ paren 1 b
+        | go (And (a, b)) = paren 2 a ^ " AND " ^ paren 2 b
+        | go other = atom other
+    in
+      go ast
+    end
+
+  (* ---- eval ---- *)
+
+  fun eval matches ast =
+    let
+      fun go (Term w) = matches w
+        | go (Phrase w) = matches w
+        | go (Field (_, a)) = go a
+        | go (And (a, b)) = go a andalso go b
+        | go (Or (a, b)) = go a orelse go b
+        | go (Not a) = not (go a)
+    in
+      go ast
+    end
+
+  (* ---- terms ---- *)
+
+  fun terms ast =
+    let
+      fun go (Term w) = [w]
+        | go (Phrase w) = [w]
+        | go (Field (_, a)) = go a
+        | go (And (a, b)) = go a @ go b
+        | go (Or (a, b)) = go a @ go b
+        | go (Not a) = go a
+    in
+      go ast
+    end
+
+  (* ---- simplify: push NOT inward (De Morgan), drop double negation ---- *)
+
+  fun simplify ast =
+    let
+      fun pushNot (And (a, b)) = Or (pushNot a, pushNot b)
+        | pushNot (Or (a, b)) = And (pushNot a, pushNot b)
+        | pushNot (Not a) = simp a                     (* NOT NOT a = a *)
+        | pushNot other = Not (simp other)
+      and simp (And (a, b)) = And (simp a, simp b)
+        | simp (Or (a, b)) = Or (simp a, simp b)
+        | simp (Not a) = pushNot a
+        | simp (Field (f, a)) = Field (f, simp a)
+        | simp leaf = leaf
+    in
+      simp ast
     end
 end
