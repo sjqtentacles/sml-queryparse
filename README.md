@@ -69,6 +69,35 @@ val ok  = QueryParse.parseOpt "a + b"      (* SOME _ *)
 val bad = QueryParse.parseOpt "(a + b"     (* NONE  *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+tokenizes and parses a compound query, renders and evaluates its AST, parses
+a field query, applies De Morgan simplification, and exercises the robust
+`parseOpt`/`parseResult` entry points on malformed input (output is
+byte-identical under MLton and Poly/ML):
+
+```
+Tokenizing: cat + (dog | bird)
+  TERM(cat) AND ( TERM(dog) OR TERM(bird) ) <eof>
+
+Parsing: cat + (dog | bird)
+  toString -> cat AND (dog OR bird)
+  terms    -> [cat,dog,bird]
+  eval against {cat,dog} -> true
+
+Field query: title:foo
+  toString -> title:foo
+
+De Morgan simplify of: ~(a + b)
+  -> NOT a OR NOT b
+
+Robust parsing:
+  parseOpt "a + b"   -> SOME (a AND b)
+  parseOpt "(a + b"  -> NONE
+  parseResult "(a + b" -> Err "expected ')'"
+```
+
 ## Notes and limitations
 
 - `eval` evaluates `Phrase` and `Field` by passing their textual value to the
