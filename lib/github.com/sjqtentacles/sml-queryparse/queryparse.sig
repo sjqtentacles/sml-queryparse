@@ -18,11 +18,16 @@ sig
 
   (* Lexer: turns a query string into a token list (terminated by TEOF).
      Recognizes the operator symbols (+ | ~) AND the keywords AND/OR/NOT
-     (case-insensitive). A ':' becomes TCOLON for field queries. *)
+     (case-insensitive). A ':' becomes TCOLON for field queries. Every
+     character other than whitespace and + | ~ ( ) : " is part of a word. *)
   val tokenize : string -> token list
 
-  (* Parser. Adjacent atoms with no operator are an implicit AND.
-     parse raises Fail on malformed input (e.g. unbalanced parens, dangling op).
+  (* Raised by parse; the string describes the problem. *)
+  exception ParseError of string
+
+  (* Parser. Adjacent atoms with no operator are an implicit AND, also in front
+     of a NOT. parse raises ParseError on malformed input (e.g. unbalanced
+     parens, dangling op).
      parseOpt returns NONE instead of raising. parseResult returns Ok/Err. *)
   val parse       : string -> ast
   val parseOpt    : string -> ast option

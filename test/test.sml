@@ -97,5 +97,63 @@ fun run () = let
   val () = checkBool "parseResult Ok"
              (true, case Q.parseResult "a" of Q.Ok _ => true | _ => false)
   val () = checkRaises "parse raises on malformed" (fn () => Q.parse "(a")
+  val () = check "parse raises ParseError"
+             ((ignore (Q.parse "(a"); false)
+              handle Q.ParseError m => m = "expected ')'" | _ => false)
+
+  (* ---- word characters ---- *)
+  val () = section "word characters"
+  val () = check "email is one term"
+             (Q.tokenize "user@example.com" = [Q.TTERM "user@example.com", Q.TEOF])
+  val () = checkEq "apostrophe" (Q.Term "it's", Q.parse "it's")
+  val () = checkEq "comma" (Q.Term "a,b", Q.parse "a,b")
+  val () = checkEq "UTF-8 bytes" (Q.Term "caf\195\169", Q.parse "caf\195\169")
+  val () = checkEq "lone punctuation" (Q.And (Q.Term "a", Q.Term "/"), Q.parse "a /")
+  val () = checkEq "field with punctuation"
+             (Q.Field ("url", Q.Term "/x?y=1&z=[2]"), Q.parse "url:/x?y=1&z=[2]")
+  val () = check "operators still split words"
+             (Q.tokenize "a+b|c~d(e)f:g\"h\"" =
+              [Q.TTERM "a", Q.TAND, Q.TTERM "b", Q.TOR, Q.TTERM "c", Q.TNOT,
+               Q.TTERM "d", Q.TLPAREN, Q.TTERM "e", Q.TRPAREN, Q.TTERM "f",
+               Q.TCOLON, Q.TTERM "g", Q.TPHRASE "h", Q.TEOF])
+  val () = check "every byte value tokenizes"
+             (List.all (fn i =>
+                 let val c = Char.chr i
+                 in not (List.null (Q.tokenize (String.implode [#"a", c, #"b"]))) end)
+               (List.tabulate (256, fn i => i)))
+
+  (* ---- implicit AND in front of NOT ---- *)
+  val () = section "implicit AND before NOT"
+  val catNotDog = Q.And (Q.Term "cat", Q.Not (Q.Term "dog"))
+  val () = checkEq "cat NOT dog" (catNotDog, Q.parse "cat NOT dog")
+  val () = checkEq "cat ~dog" (catNotDog, Q.parse "cat ~dog")
+  val () = checkEq "a NOT b c"
+             (Q.And (Q.And (Q.Term "a", Q.Not (Q.Term "b")), Q.Term "c"),
+              Q.parse "a NOT b c")
+  val () = checkEq "a | b NOT c"
+             (Q.Or (Q.Term "a", Q.And (Q.Term "b", Q.Not (Q.Term "c"))),
+              Q.parse "a | b NOT c")
+  val () = checkBool "dangling NOT -> NONE"
+             (true, case Q.parseOpt "a NOT" of NONE => true | _ => false)
+
+  (* ---- toString keeps the shape of the AST ---- *)
+  val () = section "toString keeps structure"
+  val () = checkString "NOT under a field" ("f:(NOT a)", Q.toString (Q.parse "f:(NOT a)"))
+  val () = checkString "right-nested AND"
+             ("a AND (b AND c)", Q.toString (Q.parse "a (b c)"))
+  val () = checkString "right-nested OR"
+             ("a OR (b OR c)", Q.toString (Q.parse "a | (b | c)"))
+  val () = checkString "left-nested AND needs no parens"
+             ("a AND b AND c", Q.toString (Q.parse "a b c"))
+  val () = checkString "nested fields need no parens"
+             ("f:g:a", Q.toString (Q.parse "f:g:a"))
+  (* every AST of depth <= 2 over these constructors survives the round trip *)
+  fun grow xs =
+    xs @ List.map Q.Not xs @ List.map (fn a => Q.Field ("f", a)) xs
+    @ List.concat (List.map (fn a => List.map (fn b => Q.And (a, b)) xs) xs)
+    @ List.concat (List.map (fn a => List.map (fn b => Q.Or (a, b)) xs) xs)
+  val () = check "all small ASTs round-trip"
+             (List.all (fn a => Q.parseOpt (Q.toString a) = SOME a)
+                       (grow (grow [Q.Term "a", Q.Phrase "b c"])))
 
 in Harness.run () end end
