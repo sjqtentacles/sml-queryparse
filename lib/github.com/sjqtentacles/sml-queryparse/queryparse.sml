@@ -22,8 +22,10 @@ struct
 
   (* ---- lexer ---- *)
 
-  fun isWordChar c =
-    Char.isAlphaNum c orelse c = #"_" orelse c = #"*" orelse c = #"-" orelse c = #"."
+  (* Anything without a meaning of its own belongs to a word, so the lexer
+     always consumes at least one character. *)
+  val isSpecial = Char.contains "+|~():\""
+  fun isWordChar c = not (Char.isSpace c orelse isSpecial c)
 
   fun tokenize s =
     let
@@ -80,6 +82,7 @@ struct
         TTERM _ :: _ => true
       | TPHRASE _ :: _ => true
       | TLPAREN :: _ => true
+      | TNOT :: _ => true
       | _ => false
 
   fun parseExpr toks = parseOr toks
@@ -97,7 +100,7 @@ struct
         let val (left, rest) = parseUnary toks
         in parseAndRest (left, rest) end
 
-  (* explicit AND, or implicit AND when the next token starts an atom *)
+  (* explicit AND, or implicit AND when the next token starts an operand *)
   and parseAndRest (left, TAND :: rest) =
         let val (right, rest') = parseUnary rest
         in parseAndRest (And (left, right), rest') end
@@ -150,24 +153,27 @@ struct
 
   (* ---- toString ---- *)
   (* Precedence: OR (loosest) < AND < unary/atom.  We parenthesize a child only
-     when its precedence is looser than the context requires. *)
+     when its precedence is looser than the context requires. The parser is
+     left-associative, so a right operand with the same operator needs them, and
+     so does a NOT under a field, whose value must be an atom. *)
 
   fun toString ast =
     let
-      (* prec: Or=1, And=2, atom/Not=3 *)
+      (* prec: Or=1, And=2, Not=3, atom=4 *)
       fun prec (Or _) = 1
         | prec (And _) = 2
-        | prec _ = 3
+        | prec (Not _) = 3
+        | prec _ = 4
       fun atom (Term w) = w
         | atom (Phrase w) = "\"" ^ w ^ "\""
-        | atom (Field (f, a)) = f ^ ":" ^ paren 3 a
+        | atom (Field (f, a)) = f ^ ":" ^ paren 4 a
         | atom (Not a) = "NOT " ^ paren 3 a
         | atom other = paren 3 other
       and paren ctx a =
             let val s = go a
             in if prec a < ctx then "(" ^ s ^ ")" else s end
-      and go (Or (a, b)) = paren 1 a ^ " OR " ^ paren 1 b
-        | go (And (a, b)) = paren 2 a ^ " AND " ^ paren 2 b
+      and go (Or (a, b)) = paren 1 a ^ " OR " ^ paren 2 b
+        | go (And (a, b)) = paren 2 a ^ " AND " ^ paren 3 b
         | go other = atom other
     in
       go ast

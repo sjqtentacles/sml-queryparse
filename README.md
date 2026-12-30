@@ -20,7 +20,10 @@ render (`toString`), evaluate (`eval`), collect leaves (`terms`), and normalize
 | `title:foo` | `Field ("title", Term "foo")` |
 | `k:(a \| b)` | `Field ("k", Or (...))` |
 
-- Adjacent atoms with no operator are an **implicit AND** (`a b` == `a AND b`).
+- Adjacent atoms with no operator are an **implicit AND** (`a b` == `a AND b`,
+  `a NOT b` == `a AND NOT b`).
+- A word is any run of characters other than whitespace and `+ | ~ ( ) : "`,
+  so `user@example.com` and `it's` are single terms.
 - Keywords `AND`/`OR`/`NOT` are **case-insensitive** and equivalent to `+`/`|`/`~`.
 - Operator precedence (high to low): `NOT` > `AND` > `OR`. Parentheses override.
 
@@ -35,8 +38,10 @@ datatype ast =
   | Or     of ast * ast
   | Not    of ast
 
+exception ParseError of string
+
 val tokenize    : string -> token list
-val parse       : string -> ast              (* raises on malformed input *)
+val parse       : string -> ast              (* raises ParseError on malformed input *)
 val parseOpt    : string -> ast option       (* NONE on malformed input *)
 datatype 'a result = Ok of 'a | Err of string
 val parseResult : string -> ast result
@@ -107,7 +112,7 @@ Robust parsing:
   distribution, absorption, or constant folding.
 - No proximity operators (`NEAR`, `WITHIN`, `ADJ`).
 - Malformed input (unbalanced parens, dangling operators, trailing tokens)
-  raises an exception from `parse`; use `parseOpt`/`parseResult` to handle it
+  raises `ParseError` from `parse`; use `parseOpt`/`parseResult` to handle it
   gracefully.
 
 ## Installing with smlpkg
